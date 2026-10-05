@@ -91,15 +91,16 @@ Gemini's feedback is for you, not for Claude.
 
 ## Gemini API
 
-- **Model**: `gemini-3.8-flash` (default, configurable via `--model`)
-- **Fallback model**: `gemini-3.5-flash-lite` — used when the primary returns 503 overloaded (configurable via `--fallback-model`)
+- **Model**: `gemini-3.5-flash-lite` (default, configurable via `--model`)
+- **Fallback model**: `gemini-3.8-flash` — used when the primary returns 503 overloaded or 429 rate limited (configurable via `--fallback-model`)
+- **Cooldown**: after a 429 that carries a retry delay, the primary is skipped until that delay ends. The deadline is kept in `--cooldown-file`, so it survives across hook runs.
 - **Endpoint**: `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
 - **Auth**: `x-goog-api-key` header with `$GEMINI_API_KEY`
 
 Example request:
 
 ```sh
-curl "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent" \
+curl "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent" \
   -H "x-goog-api-key: $GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
   -X POST \
@@ -122,12 +123,13 @@ A single binary `gemini_hook` handles the `UserPromptSubmit` hook event.
 
 ### Flags
 
-| Flag                        | Env              | Default                         | Description                                     |
-| --------------------------- | ---------------- | ------------------------------- | ----------------------------------------------- |
-| `--gemini-api-key`          | `GEMINI_API_KEY` | (required)                      | Gemini API key                                  |
-| `--model`                   | —                | `gemini-3.8-flash`              | Gemini model to use                             |
-| `--fallback-model`          | —                | `gemini-3.5-flash-lite`         | Model to retry with when the primary is overloaded |
-| `--system-instruction-file` | —                | (none)                          | Path to a file with a custom system instruction |
+| Flag                        | Env              | Default                         | Description                                                    |
+| --------------------------- | ---------------- | ------------------------------- | -------------------------------------------------------------- |
+| `--gemini-api-key`          | `GEMINI_API_KEY` | (required)                      | Gemini API key                                                 |
+| `--model`                   | —                | `gemini-3.5-flash-lite`         | Gemini model to use                                            |
+| `--fallback-model`          | —                | `gemini-3.8-flash`              | Model to retry with when the primary is overloaded or rate limited |
+| `--cooldown-file`           | —                | `$TMPDIR/gemini_hook_cooldown`  | Where the primary-model cooldown deadline is stored            |
+| `--system-instruction-file` | —                | (none)                          | Path to a file with a custom system instruction                |
 
 ## Installation
 
@@ -135,7 +137,7 @@ Use `install.sh` to build, install the binary, and configure Claude Code in one 
 
 ```sh
 export GEMINI_API_KEY=your_api_key_here
-./install.sh --system-instruction-file /path/to/instruction.txt [--model gemini-3.8-flash] [--fallback-model gemini-3.5-flash-lite]
+./install.sh --system-instruction-file /path/to/instruction.txt [--model gemini-3.5-flash-lite] [--fallback-model gemini-3.8-flash]
 ```
 
 The script:
@@ -158,7 +160,7 @@ Requires: `cargo`, `jq`
           {
             "type": "command",
             "statusMessage": "Proofreading...",
-            "command": "~/.local/bin/gemini_hook --system-instruction-file /path/to/instruction.txt --model gemini-3.8-flash --fallback-model gemini-3.5-flash-lite"
+            "command": "~/.local/bin/gemini_hook --system-instruction-file /path/to/instruction.txt --model gemini-3.5-flash-lite --fallback-model gemini-3.8-flash"
           }
         ]
       }
