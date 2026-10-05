@@ -1,11 +1,16 @@
+mod cooldown;
+mod gemini;
+
 use chrono::Local;
 use clap::{error::ErrorKind, Parser};
+use cooldown::{unix_now, Cooldown};
+use gemini::{call_gemini, GeminiError};
 use serde_json::{json, Value};
 use std::{
     error::Error,
-    fmt, fs,
+    fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Parser)]
@@ -19,39 +24,20 @@ struct Cli {
     gemini_api_key: Option<String>,
 
     /// Gemini model to use
-    #[arg(long, default_value = "gemini-3.8-flash")]
+    #[arg(long, default_value = "gemini-3.5-flash-lite")]
     model: String,
 
     /// Fallback Gemini model to use when primary is overloaded
-    #[arg(long, default_value = "gemini-3.5-flash-lite")]
+    #[arg(long, default_value = "gemini-3.8-flash")]
     fallback_model: String,
+
+    /// File that stores until when the primary model is skipped after a 429
+    #[arg(long, default_value_os_t = std::env::temp_dir().join("gemini_hook_cooldown"))]
+    cooldown_file: PathBuf,
 
     /// Directory to save log files (optional; skipped if path does not exist)
     #[arg(long)]
     log_dir: Option<String>,
-}
-
-#[derive(Debug)]
-enum GeminiError {
-    Overloaded,
-    Other(Box<dyn std::error::Error>),
-}
-
-impl fmt::Display for GeminiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            GeminiError::Overloaded => write!(f, "Gemini model overloaded"),
-            GeminiError::Other(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl Error for GeminiError {}
-
-impl GeminiError {
-    fn other(e: impl Into<Box<dyn Error>>) -> Self {
-        Self::Other(e.into())
-    }
 }
 
 /// A hook failure must never block the user's prompt. Claude Code treats exit
@@ -118,7 +104,10 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         })
         .transpose()?;
 
-    let message = call_gemini_with_retry(&cli.model, &cli.fallback_model, |model| {
+    let cooldown = Cooldown {
+        path: cli.cooldown_file.clone(),
+    };
+    let message = call_gemini_with_cooldown(&cli.model, &cli.fallback_model, &cooldown, |model| {
         call_gemini(
             api_key,
             model,
@@ -172,78 +161,39 @@ fn save_log(log_dir: &str, session_id: &str, message: &str) -> Result<(), Box<dy
     Ok(())
 }
 
+/// Goes straight to the fallback while the cooldown is active; otherwise tries the
+/// primary first and starts the cooldown if it is rate limited with a known retry delay.
+fn call_gemini_with_cooldown(
+    model: &str,
+    fallback_model: &str,
+    cooldown: &Cooldown,
+    call: impl Fn(&str) -> Result<String, GeminiError>,
+) -> Result<String, GeminiError> {
+    if cooldown.is_active(unix_now()) {
+        return call(fallback_model);
+    }
+    call_gemini_with_retry(model, fallback_model, |m| {
+        let result = call(m);
+        // Only the primary's 429 starts the cooldown; a rate-limited fallback must not.
+        match result {
+            Err(GeminiError::RateLimited(Some(secs))) if m == model => {
+                cooldown.start(unix_now(), secs)
+            }
+            _ => {}
+        }
+        result
+    })
+}
+
 fn call_gemini_with_retry(
     model: &str,
     fallback_model: &str,
     call: impl Fn(&str) -> Result<String, GeminiError>,
 ) -> Result<String, GeminiError> {
     match call(model) {
-        Err(GeminiError::Overloaded) => call(fallback_model),
+        Err(GeminiError::Overloaded | GeminiError::RateLimited(_)) => call(fallback_model),
         result => result,
     }
-}
-
-fn call_gemini(
-    api_key: &str,
-    model: &str,
-    system_instruction: Option<&str>,
-    prompt: &str,
-) -> Result<String, GeminiError> {
-    let url =
-        format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-
-    let body = build_request_body(prompt, system_instruction);
-
-    let http_response = ureq::post(&url)
-        .set("x-goog-api-key", api_key)
-        .set("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(classify_ureq_error)?;
-
-    let response: Value = http_response.into_json().map_err(GeminiError::other)?;
-    let text = parse_gemini_response(&response).map_err(GeminiError::other)?;
-
-    Ok(format_response(text, model))
-}
-
-fn build_request_body(prompt: &str, system_instruction: Option<&str>) -> Value {
-    let mut body = json!({
-        "contents": [{ "parts": [{ "text": prompt }] }]
-    });
-    if let Some(instruction) = system_instruction {
-        body["systemInstruction"] = json!({ "parts": [{ "text": instruction }] });
-    }
-    body
-}
-
-fn parse_gemini_response(response: &Value) -> Result<&str, &'static str> {
-    response["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .ok_or("unexpected response shape")
-}
-
-fn format_response(text: &str, model: &str) -> String {
-    let date_now = Local::now().format("%Y-%m-%d");
-    format!("{text}\n\n## Connections\n\n- Model: [[{model}]]\n- Date: [[{date_now}]]\n")
-}
-
-fn classify_ureq_error(e: ureq::Error) -> GeminiError {
-    let ureq::Error::Status(code, resp) = e else {
-        return GeminiError::other(e);
-    };
-    if code == 503 {
-        return GeminiError::Overloaded;
-    }
-    let body = resp.into_string().unwrap_or_default();
-    let message = extract_api_error_message(&body);
-    GeminiError::other(format!("HTTP {code}: {message}"))
-}
-
-fn extract_api_error_message(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-        .unwrap_or_else(|| body.to_string())
 }
 
 #[cfg(test)]
