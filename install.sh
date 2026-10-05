@@ -7,8 +7,8 @@ usage() {
 }
 
 SYSTEM_INSTRUCTION_FILE=""
-MODEL="gemini-3.8-flash"
-FALLBACK_MODEL="gemini-3.5-flash-lite"
+MODEL="gemini-3.5-flash-lite"
+FALLBACK_MODEL="gemini-3.8-flash"
 LOG_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
