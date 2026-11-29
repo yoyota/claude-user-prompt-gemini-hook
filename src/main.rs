@@ -38,6 +38,11 @@ struct Cli {
     /// Directory to save log files (optional; skipped if path does not exist)
     #[arg(long)]
     log_dir: Option<String>,
+
+    /// Only save the log: print no `systemMessage`, so Claude Code shows nothing.
+    /// Errors are still shown, because they are then the only sign that the hook broke.
+    #[arg(long, requires = "log_dir")]
+    log_only: bool,
 }
 
 /// A hook failure must never block the user's prompt. Claude Code treats exit
@@ -89,6 +94,15 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         PromptAction::Process(p) => p,
     };
 
+    let log_dir = cli.log_dir.as_deref();
+    let session_id = hook["session_id"].as_str();
+    // With nothing printed, an unsaved result would be lost without a trace: fail before calling Gemini.
+    if cli.log_only && !can_save_log(log_dir, session_id) {
+        return Err(
+            "--log-only, but the log cannot be saved (log dir missing or no session_id)".into(),
+        );
+    }
+
     let api_key = cli
         .gemini_api_key
         .as_deref()
@@ -115,11 +129,12 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             effective_prompt,
         )
     })?;
-    if let (Some(log_dir), Some(session_id)) = (cli.log_dir.as_deref(), hook["session_id"].as_str())
-    {
+    if let (Some(log_dir), Some(session_id)) = (log_dir, session_id) {
         save_log(log_dir, session_id, &message)?;
     }
-    println!("{}", json!({ "systemMessage": message }));
+    if !cli.log_only {
+        println!("{}", json!({ "systemMessage": message }));
+    }
     Ok(())
 }
 
@@ -147,6 +162,11 @@ fn classify_prompt(prompt: &str) -> PromptAction<'_> {
     } else {
         PromptAction::Process(rest)
     }
+}
+
+/// The same conditions under which `run` calls `save_log` and `save_log` writes a file.
+fn can_save_log(log_dir: Option<&str>, session_id: Option<&str>) -> bool {
+    session_id.is_some() && log_dir.is_some_and(|dir| Path::new(dir).exists())
 }
 
 fn save_log(log_dir: &str, session_id: &str, message: &str) -> Result<(), Box<dyn Error>> {

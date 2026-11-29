@@ -1,5 +1,27 @@
 use super::*;
 
+// --- log-only mode ---
+
+#[test]
+fn log_only_requires_log_dir() {
+    assert!(Cli::try_parse_from(["gemini_hook", "--log-only"]).is_err());
+    let cli = Cli::try_parse_from(["gemini_hook", "--log-only", "--log-dir", "/tmp"]).unwrap();
+    assert!(cli.log_only);
+}
+
+#[test]
+fn can_save_log_needs_an_existing_dir_and_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str();
+    assert!(can_save_log(path, Some("s")));
+    assert!(!can_save_log(path, None));
+    assert!(!can_save_log(
+        Some("/tmp/nonexistent_dir_xyz_123456"),
+        Some("s")
+    ));
+    assert!(!can_save_log(None, Some("s")));
+}
+
 // --- save_log ---
 
 #[test]
