@@ -130,6 +130,8 @@ A single binary `gemini_hook` handles the `UserPromptSubmit` hook event.
 | `--fallback-model`          | —                | `gemini-3.8-flash`              | Model to retry with when the primary is overloaded or rate limited |
 | `--cooldown-file`           | —                | `$TMPDIR/gemini_hook_cooldown`  | Where the primary-model cooldown deadline is stored            |
 | `--system-instruction-file` | —                | (none)                          | Path to a file with a custom system instruction                |
+| `--log-dir`                 | —                | (none)                          | Save each result as `<time>_<session>.md` here (skipped if the dir is missing) |
+| `--log-only`                | —                | off                             | Save the log but print no `systemMessage`, so nothing is shown. Errors are still shown |
 
 ## Installation
 
